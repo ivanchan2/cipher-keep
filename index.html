@@ -101,7 +101,7 @@
                             <input type="password" id="master-password-input"
                                 class="w-full bg-android-darkSurface border border-slate-700 rounded-2xl px-4 py-3.5 pr-12 text-center text-lg tracking-widest focus:outline-none focus:border-brand-500 focus:ring-1 focus:ring-brand-500 transition-all text-white"
                                 placeholder="••••••••">
-                            <button onclick="togglePasswordVisibility('master-password-input', 'master-toggle-icon')"
+                            <button type="button" tabindex="-1" aria-label="顯示或隱藏主密碼" onclick="togglePasswordVisibility('master-password-input', 'master-toggle-icon')"
                                 class="absolute right-4 top-1/2 transform -translate-y-1/2 text-slate-400">
                                 <i id="master-toggle-icon" class="far fa-eye"></i>
                             </button>
