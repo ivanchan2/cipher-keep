@@ -532,6 +532,7 @@
         let activeTab = 'vault';
         let groupFilter = 'all';
         let editingGroupName = null;
+        let editingSnapshot = null; // 開啟編輯視窗當下的項目內容，用來判斷是否被其他分頁改過
 
         // 頁面載入初始化
         window.onload = async function () {
@@ -547,6 +548,7 @@
                 document.getElementById('master-password-label').innerText = "輸入主密碼解鎖保險庫";
                 document.getElementById('btn-submit-master').innerText = "解鎖保險庫";
                 document.getElementById('confirm-password-group').classList.add('hidden');
+                document.getElementById('lock-subtitle').innerText = "軍事級零知識本地加密密碼庫";
             } else {
                 document.getElementById('master-password-label').innerText = "設定您的主密碼 (最少6字元)";
                 document.getElementById('btn-submit-master').innerText = "建立新密碼庫";
@@ -659,6 +661,7 @@
         let vaultKey = null;
         let vaultSalt = null;
         let vaultIterations = null;
+        let lastVaultRaw = null; // 本分頁最後一次讀取或寫入的 localStorage 原文，用來偵測其他分頁的變更
 
         async function deriveKey(password, salt, iterations) {
             const encoder = new TextEncoder();
@@ -771,12 +774,20 @@
 
             try {
                 if (!hasSavedData) {
-                    removeBiometricRecord(); // 舊保險庫的生物辨識資料已無意義
                     masterPassword = passwordInput;
                     vaultItems = [];
                     groups = ['預設群組'];
                     await setNewVaultKey(passwordInput);
-                    await saveVaultToLocalStorage();
+                    const created = await withVaultLock(async () => {
+                        if (localStorage.getItem(VAULT_STORAGE_KEY) !== null) return false;
+                        await saveVaultToLocalStorage();
+                        return true;
+                    });
+                    if (!created) {
+                        lockVault("其他分頁已建立保險庫，請輸入主密碼解鎖");
+                        return;
+                    }
+                    removeBiometricRecord(); // 舊保險庫的生物辨識資料已無意義
                     showToast("保險庫建立成功！請妥善保存主密碼", "success");
                     enterVault();
                     return;
@@ -820,8 +831,9 @@
 
         // 以主密碼解開現有保險庫並進入主畫面；成功回傳 true（主密碼輸入與生物辨識共用）
         async function unlockExistingVault(password) {
+            const raw = localStorage.getItem(VAULT_STORAGE_KEY);
             let encryptedPayload = null;
-            try { encryptedPayload = JSON.parse(localStorage.getItem(VAULT_STORAGE_KEY)); } catch (e) { encryptedPayload = null; }
+            try { encryptedPayload = JSON.parse(raw); } catch (e) { encryptedPayload = null; }
             const result = encryptedPayload ? await decryptVault(encryptedPayload, password) : null;
             if (!result) {
                 showToast("主密碼錯誤，解鎖失敗", "error");
@@ -837,13 +849,23 @@
             }
 
             masterPassword = password;
-            vaultItems = Array.isArray(parsed.items) ? parsed.items : [];
-            groups = Array.isArray(parsed.groups) && parsed.groups.length > 0 ? parsed.groups : ['預設群組'];
+            applyVaultPayload(parsed);
+            lastVaultRaw = raw;
 
             if (result.iterations < PBKDF2_ITERATIONS) {
                 // 舊版保險庫：以新的迭代次數重新加密，自動升級
                 await setNewVaultKey(password);
-                await saveVaultToLocalStorage();
+                const upgraded = await withVaultLock(async () => {
+                    if (localStorage.getItem(VAULT_STORAGE_KEY) !== raw) return false;
+                    await saveVaultToLocalStorage();
+                    return true;
+                });
+                if (!upgraded) {
+                    // 升級期間其他分頁已更新保險庫：放棄這次結果，改以最新內容重新解鎖
+                    masterPassword = null;
+                    vaultKey = null;
+                    return unlockExistingVault(password);
+                }
                 showToast("解鎖成功，已自動升級加密強度", "success");
             } else {
                 vaultKey = result.key;
@@ -1107,6 +1129,8 @@
             vaultKey = null;
             vaultSalt = null;
             vaultIterations = null;
+            lastVaultRaw = null;
+            editingSnapshot = null;
             vaultItems = [];
             groups = ['預設群組'];
             editingGroupName = null;
@@ -1136,12 +1160,109 @@
             showToast(message);
         }
 
+        // 只負責加密與寫入。修改資料請一律透過 commitVaultChange()，避免覆蓋其他分頁的變更
         async function saveVaultToLocalStorage() {
             if (!isVaultUnlocked()) return;
             const payload = { items: vaultItems, groups: groups };
             const encryptedPayload = await encryptWithKey(JSON.stringify(payload), vaultKey, vaultSalt, vaultIterations);
-            localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(encryptedPayload));
+            const raw = JSON.stringify(encryptedPayload);
+            localStorage.setItem(VAULT_STORAGE_KEY, raw);
+            lastVaultRaw = raw;
         }
+
+        // ==========================================
+        // 多分頁同步：每個分頁各有一份記憶體資料，修改前必須先套用其他分頁的最新內容
+        // ==========================================
+        // 跨分頁互斥鎖，確保「讀取最新內容 → 修改 → 寫入」不會與其他分頁交錯（不可巢狀呼叫）
+        function withVaultLock(fn) {
+            return navigator.locks ? navigator.locks.request('cipherkeep-vault', fn) : fn();
+        }
+
+        function applyVaultPayload(payload) {
+            vaultItems = Array.isArray(payload.items) ? payload.items : [];
+            groups = Array.isArray(payload.groups) && payload.groups.length > 0 ? payload.groups : ['預設群組'];
+        }
+
+        // 若其他分頁改過保險庫，就載入最新內容；無法以目前金鑰解開（換了主密碼或已清除）則上鎖
+        // 必須在 withVaultLock() 內呼叫。回傳 true 表示記憶體資料已是最新且仍在解鎖狀態
+        async function syncVaultFromStorage() {
+            if (!isVaultUnlocked()) return false;
+            const raw = localStorage.getItem(VAULT_STORAGE_KEY);
+            if (raw === lastVaultRaw) return true;
+
+            let payload = null;
+            try {
+                const encrypted = JSON.parse(raw);
+                const plain = await window.crypto.subtle.decrypt(
+                    { name: "AES-GCM", iv: new Uint8Array(base64ToBuffer(encrypted.iv)) },
+                    vaultKey,
+                    base64ToBuffer(encrypted.ciphertext)
+                );
+                payload = JSON.parse(new TextDecoder().decode(plain));
+            } catch (e) { payload = null; }
+
+            if (!isVaultUnlocked()) return false; // 解密期間已上鎖
+            if (!payload) {
+                lockVault(raw === null ? "保險庫已被清除" : "保險庫已被更換，請重新解鎖");
+                return false;
+            }
+
+            applyVaultPayload(payload);
+            lastVaultRaw = raw;
+            refreshAfterSync();
+            return true;
+        }
+
+        // 載入其他分頁的內容後更新畫面，並保留使用者正在輸入的表單
+        function refreshAfterSync() {
+            if (!groups.includes(groupFilter)) groupFilter = 'all';
+            renderVault();
+
+            if (!document.getElementById('credential-modal').classList.contains('hidden')) {
+                const selected = document.getElementById('item-group').value;
+                const current = vaultItems.find(item => item.id === document.getElementById('item-id').value);
+                updateGroupSelectDropdown(groups.includes(selected) ? selected : (current ? current.group : groups[0]));
+                updateModalFieldsPlaceholder();
+            }
+
+            if (editingGroupName === null || !groups.includes(editingGroupName)) {
+                editingGroupName = null;
+                renderManageGroupsList();
+            }
+        }
+
+        // 修改保險庫的唯一入口：先同步最新內容，再執行 mutate() 並儲存
+        // mutate 必須是同步函式，回傳 false 代表放棄修改。成功儲存才回傳 true
+        function commitVaultChange(mutate) {
+            return withVaultLock(async () => {
+                if (!(await syncVaultFromStorage())) return false;
+                if (mutate() === false) return false;
+                try {
+                    await saveVaultToLocalStorage();
+                    return true;
+                } catch (err) {
+                    console.error("儲存失敗:", err);
+                    showToast("儲存失敗，變更未保存", "error");
+                    lastVaultRaw = null; // 強制重新讀取，還原成實際已儲存的內容
+                    await syncVaultFromStorage();
+                    return false;
+                }
+            });
+        }
+
+        // storage 事件只會在「其他」分頁修改時觸發
+        window.addEventListener('storage', (e) => {
+            if (e.key === BIOMETRIC_STORAGE_KEY) updateBiometricUI();
+            if (e.key !== VAULT_STORAGE_KEY && e.key !== null) return;
+
+            if (isVaultUnlocked()) {
+                withVaultLock(syncVaultFromStorage);
+            } else if (!document.getElementById('btn-submit-master').disabled) {
+                // 鎖定畫面：保險庫被建立或清除時，切換「建立」與「解鎖」介面
+                const showingCreate = !document.getElementById('confirm-password-group').classList.contains('hidden');
+                if (showingCreate === (localStorage.getItem(VAULT_STORAGE_KEY) !== null)) initApp();
+            }
+        });
 
         // ==========================================
         // 自動上鎖：閒置 5 分鐘，或離開 App 超過 1 分鐘
@@ -1310,6 +1431,7 @@
         }
 
         function openAddModal() {
+            editingSnapshot = null;
             document.getElementById('modal-title').innerText = "新增安全憑證";
             document.getElementById('item-id').value = "";
             document.getElementById('credential-form').reset();
@@ -1338,6 +1460,7 @@
         }
 
         function closeCredentialModal() {
+            editingSnapshot = null;
             document.getElementById('credential-modal').classList.add('hidden');
         }
 
@@ -1350,23 +1473,59 @@
             const password = document.getElementById('item-password').value;
             const notes = document.getElementById('item-notes').value.trim();
 
-            if (id) {
-                const idx = vaultItems.findIndex(item => item.id === id);
-                if (idx !== -1) vaultItems[idx] = { id, group, title, username, password, notes };
-            } else {
-                vaultItems.push({ id: crypto.randomUUID(), group, title, username, password, notes });
-            }
+            const contentOf = (item) => JSON.stringify([item.title, item.username, item.password, item.notes].map(v => v || ""));
+            const snapshot = editingSnapshot;
+            let expected = snapshot; // 使用者已知的版本；與最新內容不同時需先確認才覆蓋
+            let conflict, restored;
 
-            await saveVaultToLocalStorage();
+            const save = () => commitVaultChange(() => {
+                conflict = null;
+                restored = false;
+                const idx = id ? vaultItems.findIndex(item => item.id === id) : -1;
+                const current = idx !== -1 ? vaultItems[idx] : null;
+
+                if (current && expected && contentOf(current) !== contentOf(expected)) {
+                    conflict = { ...current };
+                    return false;
+                }
+
+                // 使用者沒有改群組，或所選群組已不存在時，沿用最新的群組
+                let finalGroup = group;
+                if (current && ((snapshot && group === snapshot.group) || !groups.includes(group))) finalGroup = current.group;
+                if (!groups.includes(finalGroup)) finalGroup = groups[0];
+
+                const item = { id: id || crypto.randomUUID(), group: finalGroup, title, username, password, notes };
+                if (current) {
+                    vaultItems[idx] = item;
+                } else {
+                    restored = !!id;
+                    vaultItems.push(item);
+                }
+            });
+
+            let saved = await save();
+            while (!saved && conflict) {
+                const overwrite = await showConfirm(
+                    "此項目已在其他分頁修改",
+                    "繼續儲存會以這裡的內容取代其他分頁的修改，無法復原。",
+                    "仍要儲存"
+                );
+                if (!overwrite) return;
+                expected = conflict;
+                saved = await save();
+            }
+            if (!saved) return;
+
             renderVault();
             closeCredentialModal();
-            showToast("憑證已安全儲存", "success");
+            showToast(restored ? "此項目已在其他分頁刪除，已重新建立" : "憑證已安全儲存", "success");
         }
 
         function editCredential(id) {
             const item = vaultItems.find(item => item.id === id);
             if (!item) return;
 
+            editingSnapshot = { ...item };
             document.getElementById('modal-title').innerText = "編輯憑證";
             document.getElementById('item-id').value = item.id;
             updateGroupSelectDropdown(item.group || groups[0]);
@@ -1389,8 +1548,10 @@
             );
             if (!confirmed) return;
 
-            vaultItems = vaultItems.filter(item => item.id !== id);
-            await saveVaultToLocalStorage();
+            const saved = await commitVaultChange(() => {
+                vaultItems = vaultItems.filter(item => item.id !== id);
+            });
+            if (!saved) return;
             renderVault();
             showToast("憑證已從本地刪除");
         }
@@ -1480,19 +1641,21 @@
 
             if (!newName) { showToast("名稱不能為空", "error"); return; }
             if (newName === oldName) { cancelRenameGroupInline(); return; }
-            if (groups.includes(newName)) { showToast("此群組名稱已存在", "error"); return; }
 
-            const idx = groups.indexOf(oldName);
-            if (idx !== -1) groups[idx] = newName;
+            const saved = await commitVaultChange(() => {
+                const idx = groups.indexOf(oldName);
+                if (idx === -1) { showToast("此群組已在其他分頁變更", "error"); return false; }
+                if (groups.includes(newName)) { showToast("此群組名稱已存在", "error"); return false; }
 
-            vaultItems.forEach(item => {
-                if (item.group === oldName) item.group = newName;
+                groups[idx] = newName;
+                vaultItems.forEach(item => {
+                    if (item.group === oldName) item.group = newName;
+                });
+                if (groupFilter === oldName) groupFilter = newName;
+                editingGroupName = null;
             });
+            if (!saved) return;
 
-            if (groupFilter === oldName) groupFilter = newName;
-            editingGroupName = null;
-
-            await saveVaultToLocalStorage();
             renderManageGroupsList();
             renderGroupFilterTabs();
             renderVault();
@@ -1500,15 +1663,18 @@
             showToast(`群組已重命名為 "${newName}"`, "success");
         }
 
-        function addGroup() {
+        async function addGroup() {
             const input = document.getElementById('new-group-name-input');
             const name = input.value.trim();
             if (!name) { showToast("群組名稱不能為空白", "error"); return; }
-            if (groups.includes(name)) { showToast("群組已存在", "error"); return; }
-            groups.push(name);
-            input.value = '';
 
-            saveVaultToLocalStorage();
+            const saved = await commitVaultChange(() => {
+                if (groups.includes(name)) { showToast("群組已存在", "error"); return false; }
+                groups.push(name);
+            });
+            if (!saved) return;
+
+            input.value = '';
             renderManageGroupsList();
             renderGroupFilterTabs();
             updateGroupSelectDropdown(name);
@@ -1516,21 +1682,23 @@
         }
 
         async function deleteGroup(gName) {
-            if (groups.length <= 1 || gName === groups[0]) return;
-            const defaultGroup = groups[0];
+            let defaultGroup = groups[0];
             let migratedCount = 0;
 
-            vaultItems.forEach(item => {
-                if (item.group === gName) {
-                    item.group = defaultGroup;
-                    migratedCount++;
-                }
+            const saved = await commitVaultChange(() => {
+                if (!groups.includes(gName) || gName === groups[0]) return false;
+                defaultGroup = groups[0];
+                vaultItems.forEach(item => {
+                    if (item.group === gName) {
+                        item.group = defaultGroup;
+                        migratedCount++;
+                    }
+                });
+                groups = groups.filter(g => g !== gName);
+                if (groupFilter === gName) groupFilter = 'all';
             });
+            if (!saved) return;
 
-            groups = groups.filter(g => g !== gName);
-            if (groupFilter === gName) groupFilter = 'all';
-
-            await saveVaultToLocalStorage();
             renderManageGroupsList();
             renderGroupFilterTabs();
             renderVault();
@@ -1717,10 +1885,11 @@
                 );
                 if (!confirmed) return;
 
-                vaultItems = Array.isArray(payload.items) ? payload.items : [];
-                groups = Array.isArray(payload.groups) && payload.groups.length > 0 ? payload.groups : ['預設群組'];
-                groupFilter = 'all';
-                await saveVaultToLocalStorage();
+                const saved = await commitVaultChange(() => {
+                    applyVaultPayload(payload);
+                    groupFilter = 'all';
+                });
+                if (!saved) return;
                 renderVault();
                 showToast("備份已成功匯入", "success");
             } else {
@@ -1731,7 +1900,7 @@
                 );
                 if (!confirmed) return;
 
-                localStorage.setItem(VAULT_STORAGE_KEY, content);
+                await withVaultLock(() => localStorage.setItem(VAULT_STORAGE_KEY, content));
                 removeBiometricRecord(); // 主密碼不同，舊的生物辨識資料不再適用
                 showToast("備份已匯入，請輸入該備份的主密碼解鎖", "success");
                 setTimeout(() => location.reload(), 2000);
@@ -1762,9 +1931,9 @@
 
         function confirmClearVault() { document.getElementById('danger-modal').classList.remove('hidden'); }
         function closeDangerModal() { document.getElementById('danger-modal').classList.add('hidden'); }
-        function clearVaultAndWipe() {
+        async function clearVaultAndWipe() {
             // 只刪除本 App 的資料；GitHub Pages 等同網域的其他專案共用 localStorage，不可用 clear()
-            localStorage.removeItem(VAULT_STORAGE_KEY);
+            await withVaultLock(() => localStorage.removeItem(VAULT_STORAGE_KEY));
             localStorage.removeItem(GENERATOR_SETTINGS_KEY);
             removeBiometricRecord();
             closeDangerModal();

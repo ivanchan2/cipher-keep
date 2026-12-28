@@ -53,7 +53,14 @@ npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 - 解鎖後金鑰保存在 `vaultKey` / `vaultSalt` / `vaultIterations`，每次儲存只換新的 12 位元組 IV，不重跑 PBKDF2。
 - `decryptVault()` 成功回傳 `{ text, key, salt, iterations }`，失敗回傳 `null`（用來判斷主密碼是否正確）。
 - 解鎖舊格式時會自動以新的 salt 與迭代次數重新加密（`setNewVaultKey()` + 儲存）。
-- `saveVaultToLocalStorage()`：將 `{ items, groups }` 加密後寫入 `localStorage[VAULT_STORAGE_KEY]`。**任何修改資料的操作之後都必須呼叫它**。
+- `saveVaultToLocalStorage()`：將 `{ items, groups }` 加密後寫入 `localStorage[VAULT_STORAGE_KEY]`。只負責寫入，**一般修改不要直接呼叫**，請用 `commitVaultChange()`。
+
+### 多分頁同步
+- 每個分頁各有一份記憶體資料。**任何修改 `vaultItems` / `groups` 的操作都必須寫在 `commitVaultChange(mutate)` 的 `mutate` 內**：它會在 Web Locks 互斥鎖中先載入其他分頁的最新內容，再執行修改並儲存。
+- `mutate` 必須是同步函式，且要在裡面重新檢查前提（例如名稱是否重複），回傳 `false` 代表放棄。`commitVaultChange()` 回傳 `true` 才算已儲存。
+- 直接寫入或刪除 `localStorage[VAULT_STORAGE_KEY]` 時（建立、匯入、清除、格式升級），必須包在 `withVaultLock()` 內。鎖不可巢狀呼叫，也不要在鎖內等待使用者操作。
+- 其他分頁有變更時，`storage` 事件會觸發 `syncVaultFromStorage()`；無法以目前金鑰解開（已更換主密碼或清除）時直接上鎖。
+- 編輯憑證時以 `editingSnapshot` 判斷同一項目是否被其他分頁改過，有衝突需經使用者確認才覆蓋。
 
 ### 自動上鎖與剪貼簿
 - 閒置 `AUTO_LOCK_IDLE_MS`（5 分鐘），或離開頁面 `AUTO_LOCK_HIDDEN_MS`（1 分鐘）會自動 `lockVault()`。
@@ -69,7 +76,7 @@ npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 - 本機測試時請用模擬的 `navigator.credentials` 或 DevTools 虛擬驗證器，避免跳出真實的系統驗證視窗。
 
 ### 全域狀態
-`masterPassword`、`vaultKey`、`vaultSalt`、`vaultIterations`、`biometricAvailable`、`vaultItems`、`groups`（第一個元素 `預設群組` 為不可刪除的預設群組）、`activeTab`、`groupFilter`、`editingGroupName`。用 `isVaultUnlocked()` 判斷是否已解鎖。
+`masterPassword`、`vaultKey`、`vaultSalt`、`vaultIterations`、`biometricAvailable`、`vaultItems`、`groups`（第一個元素 `預設群組` 為不可刪除的預設群組）、`activeTab`、`groupFilter`、`editingGroupName`、`editingSnapshot`、`lastVaultRaw`。用 `isVaultUnlocked()` 判斷是否已解鎖。
 
 ### 資料模型
 憑證項目：`{ id, group, title, username, password, notes }`。刪除群組時，其項目會遷移至 `groups[0]`。
