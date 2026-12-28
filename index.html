@@ -52,8 +52,12 @@
             cursor: grabbing;
         }
 
-        .ripple-btn {
+        /* 排除 fixed 元素，否則會蓋掉懸浮新增按鈕的定位 */
+        .ripple-btn:not(.fixed) {
             position: relative;
+        }
+
+        .ripple-btn {
             overflow: hidden;
             transition: background-color 0.2s, transform 0.1s;
         }
@@ -168,6 +172,18 @@
 
             <!-- 頁面1：密碼保險庫頁面 (Vault) -->
             <div id="page-vault" class="flex-1 flex flex-col px-4 py-4 space-y-4">
+                <!-- 備份提醒 -->
+                <div id="backup-reminder"
+                    class="hidden bg-android-darkSurface rounded-2xl p-3 border border-slate-800 space-y-2">
+                    <p class="text-xs text-amber-500/80 leading-relaxed"><i class="fas fa-triangle-exclamation mr-1"></i>
+                        <span id="backup-reminder-text"></span></p>
+                    <div class="flex space-x-2">
+                        <button onclick="exportEncryptedVault()"
+                            class="flex-1 px-4 py-2 bg-brand-600 hover:bg-brand-500 text-white text-xs font-semibold rounded-xl transition-all">立即備份</button>
+                        <button onclick="snoozeBackupReminder()"
+                            class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-xl transition-all">稍後提醒</button>
+                    </div>
+                </div>
                 <div class="space-y-3">
                     <div class="relative">
                         <span class="absolute left-4 top-1/2 transform -translate-y-1/2 text-slate-400 text-sm">
@@ -288,6 +304,14 @@
                             <input type="file" id="import-file-input" onchange="importEncryptedVault(event)"
                                 class="hidden" accept=".json">
                         </label>
+                    </div>
+                    <p id="backup-status-text" class="text-xs text-slate-400"></p>
+                    <div class="flex items-center justify-between pt-3 border-t border-slate-800/60">
+                        <span id="persist-status-text" class="text-xs text-slate-400 leading-relaxed pr-2">檢測中...</span>
+                        <button id="btn-request-persist" onclick="requestPersistentStorage(true)"
+                            class="hidden px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold rounded-full transition-all border border-slate-700 shrink-0">
+                            啟用
+                        </button>
                     </div>
                 </div>
 
@@ -788,6 +812,7 @@
                         return;
                     }
                     removeBiometricRecord(); // 舊保險庫的生物辨識資料已無意義
+                    localStorage.removeItem(BACKUP_STATE_KEY); // 舊保險庫的備份紀錄也一併作廢
                     showToast("保險庫建立成功！請妥善保存主密碼", "success");
                     enterVault();
                     return;
@@ -1113,6 +1138,8 @@
             renderGroupFilterTabs();
             renderVault();
             regeneratePassword();
+            initBackupState();
+            requestPersistentStorage();
         }
 
         function isVaultUnlocked() {
@@ -1239,6 +1266,7 @@
                 if (mutate() === false) return false;
                 try {
                     await saveVaultToLocalStorage();
+                    markBackupPending();
                     return true;
                 } catch (err) {
                     console.error("儲存失敗:", err);
@@ -1253,6 +1281,7 @@
         // storage 事件只會在「其他」分頁修改時觸發
         window.addEventListener('storage', (e) => {
             if (e.key === BIOMETRIC_STORAGE_KEY) updateBiometricUI();
+            if (e.key === BACKUP_STATE_KEY) updateBackupUI();
             if (e.key !== VAULT_STORAGE_KEY && e.key !== null) return;
 
             if (isVaultUnlocked()) {
@@ -1263,6 +1292,101 @@
                 if (showingCreate === (localStorage.getItem(VAULT_STORAGE_KEY) !== null)) initApp();
             }
         });
+
+        // ==========================================
+        // 備份提醒與持久儲存：資料只存在本機，瀏覽器清除網站資料後就無法救回
+        // ==========================================
+        const BACKUP_STATE_KEY = 'cipherkeep_backup_state';
+        const DAY_MS = 24 * 60 * 60 * 1000;
+        const BACKUP_REMIND_AFTER_MS = 7 * DAY_MS;    // 有變更超過此時間仍未備份就提醒
+        const BACKUP_SNOOZE_MS = 3 * DAY_MS;
+        const PERSIST_RETRY_MS = 30 * DAY_MS;         // 自動請求被拒後，隔多久再試（部分瀏覽器會跳出詢問視窗）
+
+        // 明文狀態，只含時間：lastBackupAt 上次匯出、pendingSince 最早一筆未備份變更、snoozedUntil、persistAskedAt
+        function getBackupState() {
+            try {
+                const state = JSON.parse(localStorage.getItem(BACKUP_STATE_KEY));
+                return state && typeof state === 'object' ? state : {};
+            } catch (e) {
+                return {};
+            }
+        }
+
+        function saveBackupState(changes) {
+            try {
+                localStorage.setItem(BACKUP_STATE_KEY, JSON.stringify({ ...getBackupState(), ...changes }));
+            } catch (e) { /* 只影響提醒，不影響保險庫資料 */ }
+            updateBackupUI();
+        }
+
+        function markBackupPending() {
+            const state = getBackupState();
+            if (!Number.isFinite(state.pendingSince)) saveBackupState({ pendingSince: Date.now() });
+        }
+
+        // 加入此功能前就存在的保險庫：不知道何時備份過，視為早該備份
+        // 只在解鎖時執行；放在畫面更新中會讓其他分頁把剛清除的紀錄寫回去
+        function initBackupState() {
+            const state = getBackupState();
+            if (vaultItems.length > 0 && !state.lastBackupAt && !Number.isFinite(state.pendingSince)) {
+                saveBackupState({ pendingSince: 0 });
+            }
+        }
+
+        function snoozeBackupReminder() {
+            saveBackupState({ snoozedUntil: Date.now() + BACKUP_SNOOZE_MS });
+        }
+
+        function updateBackupUI() {
+            const reminder = document.getElementById('backup-reminder');
+            if (!isVaultUnlocked()) {
+                reminder.classList.add('hidden');
+                return;
+            }
+
+            const state = getBackupState();
+            const now = Date.now();
+            const hasPending = vaultItems.length > 0 && Number.isFinite(state.pendingSince);
+            const lastText = state.lastBackupAt ? new Date(state.lastBackupAt).toLocaleString('zh-TW', { dateStyle: 'medium', timeStyle: 'short' }) : null;
+
+            const status = document.getElementById('backup-status-text');
+            status.innerText = (lastText ? `上次匯出：${lastText}` : "尚未匯出過備份") + (hasPending ? "，有變更尚未備份" : "");
+            status.className = `text-xs ${hasPending ? 'text-amber-500/80' : 'text-slate-400'}`;
+
+            const due = hasPending && now - state.pendingSince >= BACKUP_REMIND_AFTER_MS && !(state.snoozedUntil > now);
+            document.getElementById('backup-reminder-text').innerText = lastText
+                ? `上次備份後有新的變更（上次匯出：${lastText}），建議重新備份。`
+                : "尚未備份過保險庫。資料只存在這台裝置，遺失後無法救回。";
+            reminder.classList.toggle('hidden', !due);
+        }
+
+        // 請瀏覽器不要在空間不足時自動清除資料。是否同意由瀏覽器決定，無法保證成功
+        async function requestPersistentStorage(fromUser = false) {
+            const status = document.getElementById('persist-status-text');
+            const btn = document.getElementById('btn-request-persist');
+            const supported = !!(navigator.storage && navigator.storage.persist && navigator.storage.persisted);
+            let persisted = false;
+            try {
+                if (supported) {
+                    persisted = await navigator.storage.persisted();
+                    const askedAt = getBackupState().persistAskedAt || 0;
+                    if (!persisted && (fromUser || Date.now() - askedAt >= PERSIST_RETRY_MS)) {
+                        saveBackupState({ persistAskedAt: Date.now() });
+                        persisted = await navigator.storage.persist();
+                    }
+                }
+            } catch (err) {
+                console.warn("無法請求持久儲存:", err);
+            }
+
+            status.innerText = persisted ? "持久儲存：已啟用，瀏覽器不會自動清除資料"
+                : supported ? "持久儲存：未啟用，空間不足時資料可能被清除" : "持久儲存：此瀏覽器不支援，請定期備份";
+            status.className = `text-xs leading-relaxed pr-2 ${persisted ? 'text-emerald-400' : 'text-slate-400'}`;
+            btn.classList.toggle('hidden', persisted || !supported);
+            if (fromUser) {
+                showToast(persisted ? "已啟用持久儲存" : "瀏覽器目前不同意，安裝成 App 後再試", persisted ? "success" : "error");
+            }
+        }
 
         // ==========================================
         // 自動上鎖：閒置 5 分鐘，或離開 App 超過 1 分鐘
@@ -1339,6 +1463,7 @@
             const searchKeyword = document.getElementById('search-input').value.toLowerCase();
             listContainer.innerHTML = '';
             renderGroupFilterTabs();
+            updateBackupUI();
 
             const filteredItems = vaultItems.filter(item => {
                 const matchesGroup = (groupFilter === 'all' || item.group === groupFilter);
@@ -1847,7 +1972,8 @@
             a.click();
             document.body.removeChild(a);
             URL.revokeObjectURL(url);
-            showToast("保險庫備份已安全匯出", "success");
+            saveBackupState({ lastBackupAt: Date.now(), pendingSince: null, snoozedUntil: null });
+            showToast("保險庫備份已匯出，請確認檔案已存妥", "success");
         }
 
         async function importEncryptedVault(event) {
@@ -1901,6 +2027,8 @@
                 if (!confirmed) return;
 
                 await withVaultLock(() => localStorage.setItem(VAULT_STORAGE_KEY, content));
+                localStorage.removeItem(BACKUP_STATE_KEY); // 備份紀錄屬於原本的保險庫
+                markBackupPending();
                 removeBiometricRecord(); // 主密碼不同，舊的生物辨識資料不再適用
                 showToast("備份已匯入，請輸入該備份的主密碼解鎖", "success");
                 setTimeout(() => location.reload(), 2000);
@@ -1935,6 +2063,7 @@
             // 只刪除本 App 的資料；GitHub Pages 等同網域的其他專案共用 localStorage，不可用 clear()
             await withVaultLock(() => localStorage.removeItem(VAULT_STORAGE_KEY));
             localStorage.removeItem(GENERATOR_SETTINGS_KEY);
+            localStorage.removeItem(BACKUP_STATE_KEY);
             removeBiometricRecord();
             closeDangerModal();
             showToast("資料已徹底抹除", "success");

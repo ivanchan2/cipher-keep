@@ -67,6 +67,12 @@ npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 - `lockVault(message)` 會清除金鑰、記憶體資料，以及畫面上殘留的敏感內容（表單、列表、產生器、開啟中的視窗）。新增顯示敏感資料的元素時，要一併加入清除。
 - `copyToClipboard()` 複製後 60 秒（`CLIPBOARD_CLEAR_MS`）會清空剪貼簿；若當下頁面不在前景，會在使用者回到頁面或下一次互動時再清除。
 
+### 備份提醒與持久儲存
+- `localStorage[BACKUP_STATE_KEY]` 以明文保存 `{ lastBackupAt, pendingSince, snoozedUntil, persistAskedAt }`，只含時間，不可放入任何保險庫內容。
+- `commitVaultChange()` 成功後會呼叫 `markBackupPending()`；匯出後清除 `pendingSince`。有未備份的變更超過 7 天（`BACKUP_REMIND_AFTER_MS`）時，保險庫頁顯示提醒，可延後 3 天。
+- 建立新保險庫、匯入不同主密碼的備份、清除保險庫時，必須重設此狀態。
+- 解鎖後由 `requestPersistentStorage()` 請求 `navigator.storage.persist()`；被拒後 30 天才會自動重試，使用者可在設定頁手動啟用。
+
 ### 生物辨識解鎖（WebAuthn PRF）
 - 啟用（`enableBiometric()`）：建立平台通行金鑰（`authenticatorAttachment: "platform"`、`userVerification: "required"`），取得 PRF 輸出 → HKDF-SHA256（info `cipherkeep-biometric-v1`）→ AES-GCM 金鑰，用它加密**主密碼**，存到 `localStorage[BIOMETRIC_STORAGE_KEY]`：`{ v: 1, credentialId, prfSalt, iv, ciphertext }`。
 - 解鎖（`handleBiometricUnlock()`）：`navigator.credentials.get()` 取得 PRF 輸出 → 解開主密碼 → 走與主密碼相同的 `unlockExistingVault(password)`。全程在裝置上完成，**可離線使用**；只有第一次建立通行金鑰可能需要連網（UI 已提示）。
@@ -98,7 +104,7 @@ npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 - 風格沿用既有的 Tailwind 色票：`brand-*`（紫色系，只定義了 50/100/500/600/700/900）與 `android-darkBg / darkSurface / darkSurfaceVariant`，深色、Material/Android 風格，版面寬度上限 `max-w-md`。
 - **修改 `sw.js` 快取內容或任何被快取的資源後，務必遞增 `CACHE_NAME` 版本號**，否則已安裝的使用者會一直讀到舊版。
 - **不要加入任何第三方 `<script>`**。若新增外部樣式或字型，需同時：加入 `sw.js` 的 `ASSETS_TO_CACHE`、調整 `index.html` 的 CSP，並盡量加上 SRI（`integrity`）。
-- `localStorage` 只能操作 CipherKeep 自己的鍵（`VAULT_STORAGE_KEY`、`BIOMETRIC_STORAGE_KEY`、`GENERATOR_SETTINGS_KEY`），**不可使用 `localStorage.clear()`**（GitHub Pages 同網域的其他專案共用儲存空間）。
+- `localStorage` 只能操作 CipherKeep 自己的鍵（`VAULT_STORAGE_KEY`、`BIOMETRIC_STORAGE_KEY`、`GENERATOR_SETTINGS_KEY`、`BACKUP_STATE_KEY`），**不可使用 `localStorage.clear()`**（GitHub Pages 同網域的其他專案共用儲存空間）。
 - 變更加密參數或資料格式時，必須沿用 `v` / `iter` 欄位做向下相容，讓舊保險庫與舊備份仍可解密。
 
 ## 已知注意事項
