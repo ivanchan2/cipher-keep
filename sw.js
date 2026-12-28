@@ -1,7 +1,7 @@
 // 離線快取控制核心
 // 快取空間由整個網域共用（例如同一個 GitHub Pages 帳號下的其他專案），只能操作此前綴的快取
 const CACHE_PREFIX = 'cipherkeep-offline-cache-';
-const CACHE_NAME = `${CACHE_PREFIX}v17`;
+const CACHE_NAME = `${CACHE_PREFIX}v18`;
 
 // 本地核心檔案：必須全部快取成功，否則放棄這次安裝，繼續使用舊版
 const CORE_ASSETS = [

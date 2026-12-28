@@ -58,7 +58,7 @@ npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 ### 多分頁同步
 - 每個分頁各有一份記憶體資料。**任何修改 `vaultItems` / `groups` 的操作都必須寫在 `commitVaultChange(mutate)` 的 `mutate` 內**：它會在 Web Locks 互斥鎖中先載入其他分頁的最新內容，再執行修改並儲存。
 - `mutate` 必須是同步函式，且要在裡面重新檢查前提（例如名稱是否重複），回傳 `false` 代表放棄。`commitVaultChange()` 回傳 `true` 才算已儲存。
-- 直接寫入或刪除 `localStorage[VAULT_STORAGE_KEY]` 時（建立、匯入、清除、格式升級），必須包在 `withVaultLock()` 內。鎖不可巢狀呼叫，也不要在鎖內等待使用者操作。
+- 直接寫入或刪除 `localStorage[VAULT_STORAGE_KEY]` 時（建立、清除、格式升級），必須包在 `withVaultLock()` 內。鎖不可巢狀呼叫，也不要在鎖內等待使用者操作。
 - 其他分頁有變更時，`storage` 事件會觸發 `syncVaultFromStorage()`；無法以目前金鑰解開（已更換主密碼或清除）時直接上鎖。
 - 編輯憑證時以 `editingSnapshot` 判斷同一項目是否被其他分頁改過，有衝突需經使用者確認才覆蓋。
 
@@ -70,7 +70,7 @@ npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 ### 備份提醒與持久儲存
 - `localStorage[BACKUP_STATE_KEY]` 以明文保存 `{ lastBackupAt, pendingSince, snoozedUntil, persistAskedAt }`，只含時間，不可放入任何保險庫內容。
 - `commitVaultChange()` 成功後會呼叫 `markBackupPending()`；匯出後清除 `pendingSince`。有未備份的變更超過 7 天（`BACKUP_REMIND_AFTER_MS`）時，保險庫頁顯示提醒，可延後 3 天。
-- 建立新保險庫、匯入不同主密碼的備份、清除保險庫時，必須重設此狀態。
+- 建立新保險庫、清除保險庫時，必須重設此狀態。
 - 解鎖後由 `requestPersistentStorage()` 請求 `navigator.storage.persist()`；被拒後 30 天才會自動重試，使用者可在設定頁手動啟用。
 
 ### 生物辨識解鎖（WebAuthn PRF）
@@ -78,7 +78,7 @@ npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 - 解鎖（`handleBiometricUnlock()`）：`navigator.credentials.get()` 取得 PRF 輸出 → 解開主密碼 → 走與主密碼相同的 `unlockExistingVault(password)`。全程在裝置上完成，**可離線使用**；只有第一次建立通行金鑰可能需要連網（UI 已提示）。
 - **不支援 PRF 時一律不啟用**，絕不能退回「把主密碼或金鑰明文存在本機、只用生物辨識擋畫面」的做法。
 - 不強制定期輸入主密碼（使用者要求移除）；啟用後可一直用生物辨識解鎖，主密碼仍可隨時使用。
-- 主密碼改變時（匯入不同主密碼的備份、建立新保險庫、清除保險庫），必須呼叫 `removeBiometricRecord()`；解開的主密碼無法解鎖保險庫時也會自動移除。
+- 主密碼改變時（建立新保險庫、清除保險庫），必須呼叫 `removeBiometricRecord()`；解開的主密碼無法解鎖保險庫時也會自動移除。
 - 本機測試時請用模擬的 `navigator.credentials` 或 DevTools 虛擬驗證器，避免跳出真實的系統驗證視窗。
 
 ### 全域狀態
@@ -95,7 +95,7 @@ npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 - 需要使用者確認的破壞性操作（刪除、覆蓋）使用 `await showConfirm(title, message, okText)`，回傳 `true` / `false`。
 
 ### 匯出 / 匯入
-匯出即為 `localStorage` 中的加密 JSON 原文。匯入時先以目前主密碼嘗試解密：成功則確認後直接載入並以目前金鑰重新加密；失敗則警告並確認後覆寫，需以該備份的主密碼重新解鎖。
+匯出即為 `localStorage` 中的加密 JSON 原文。匯入時先以目前主密碼嘗試解密，失敗則由 `promptBackupPassword()` 詢問備份檔的主密碼。**必須確認解得開且 `isValidVaultPayload()` 通過，才能覆蓋現有保險庫**。不論備份原本的主密碼為何，匯入後一律以目前金鑰重新加密，主密碼與生物辨識設定維持不變。
 
 ## 開發規範
 

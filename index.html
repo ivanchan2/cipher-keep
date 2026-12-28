@@ -515,6 +515,26 @@
         </div>
     </div>
 
+    <!-- 備份檔主密碼輸入視窗（匯入主密碼不同的備份時使用） -->
+    <div id="backup-password-modal"
+        class="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm hidden flex items-center justify-center p-6">
+        <form id="backup-password-form"
+            class="bg-android-darkSurface max-w-sm w-full rounded-[28px] p-6 border border-slate-800/80 space-y-4">
+            <h3 class="text-base font-bold text-slate-200 text-center">輸入備份檔的主密碼</h3>
+            <p class="text-sm text-slate-400 leading-relaxed text-center">這個備份使用不同的主密碼。請輸入匯出當時的主密碼，確認能解開後才會匯入。</p>
+            <input type="password" id="backup-password-input" autocomplete="off" aria-label="備份檔的主密碼"
+                class="w-full bg-android-darkSurfaceVariant border border-slate-800 rounded-xl px-3 py-3 text-sm text-slate-200 focus:outline-none focus:ring-1 focus:ring-brand-500"
+                placeholder="••••••••">
+            <p id="backup-password-error" class="hidden text-xs text-rose-400 text-center">無法解開：主密碼錯誤，或備份檔已損毀</p>
+            <div class="flex space-x-3 pt-2">
+                <button type="button" id="backup-password-cancel-btn"
+                    class="flex-1 bg-slate-800 hover:bg-slate-700 text-white font-medium py-3 px-4 rounded-xl text-xs transition-all">取消</button>
+                <button type="submit" id="backup-password-ok-btn"
+                    class="flex-1 bg-brand-600 hover:bg-brand-500 text-white font-bold py-3 px-4 rounded-xl text-xs transition-all">驗證</button>
+            </div>
+        </form>
+    </div>
+
     <!-- 5. 群組管理模態視窗 -->
     <div id="groups-modal"
         class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm hidden flex items-center justify-center p-6">
@@ -1150,6 +1170,9 @@
             // 若確認視窗正開著，視同取消，讓等待中的操作結束
             if (!document.getElementById('confirm-modal').classList.contains('hidden')) {
                 document.getElementById('confirm-cancel-btn').click();
+            }
+            if (!document.getElementById('backup-password-modal').classList.contains('hidden')) {
+                document.getElementById('backup-password-cancel-btn').click();
             }
 
             masterPassword = null;
@@ -1981,6 +2004,10 @@
             const file = input.files[0];
             input.value = ''; // 清空，讓同一個檔案可以再次選取
             if (!file) return;
+            if (!isVaultUnlocked()) { // 選檔案時離開太久，可能已自動上鎖
+                showToast("保險庫已上鎖，請解鎖後重新匯入", "error");
+                return;
+            }
 
             let content, parsed;
             try {
@@ -1995,44 +2022,86 @@
                 return;
             }
 
-            // 先嘗試用目前的主密碼解密，確認備份內容
+            // 先確認備份真的解得開、內容也完整，才會動到現有保險庫
+            let decrypted = await decryptVault(parsed, masterPassword);
+            if (decrypted === null && isVaultUnlocked()) {
+                decrypted = await promptBackupPassword(password => decryptVault(parsed, password));
+            }
+            if (decrypted === null || !isVaultUnlocked()) return; // 使用者取消，或期間已上鎖
+
             let payload = null;
-            const decrypted = masterPassword ? await decryptVault(parsed, masterPassword) : null;
-            if (decrypted !== null) {
-                try { payload = JSON.parse(decrypted.text); } catch (e) { payload = null; }
+            try { payload = JSON.parse(decrypted.text); } catch (e) { payload = null; }
+            if (!isValidVaultPayload(payload)) {
+                showToast("備份內容損毀，未變更目前的保險庫", "error");
+                return;
             }
 
-            if (payload) {
-                const importCount = Array.isArray(payload.items) ? payload.items.length : 0;
-                const confirmed = await showConfirm(
-                    "匯入並覆蓋目前資料？",
-                    `備份內含 ${importCount} 筆項目。匯入後，目前保險庫的 ${vaultItems.length} 筆項目將被取代，無法復原。`,
-                    "匯入"
-                );
-                if (!confirmed) return;
+            const confirmed = await showConfirm(
+                "匯入並覆蓋目前資料？",
+                `備份內含 ${payload.items.length} 筆項目。匯入後，目前保險庫的 ${vaultItems.length} 筆項目將被取代，無法復原。之後仍使用目前的主密碼解鎖。`,
+                "匯入"
+            );
+            if (!confirmed) return;
 
-                const saved = await commitVaultChange(() => {
-                    applyVaultPayload(payload);
-                    groupFilter = 'all';
-                });
-                if (!saved) return;
-                renderVault();
-                showToast("備份已成功匯入", "success");
-            } else {
-                const confirmed = await showConfirm(
-                    "此備份使用不同的主密碼",
-                    `無法用目前的主密碼解開這個備份。若仍要匯入，目前保險庫的 ${vaultItems.length} 筆項目將被取代且無法復原，之後必須輸入「該備份的主密碼」才能解鎖。建議先匯出目前的保險庫。`,
-                    "仍要匯入"
-                );
-                if (!confirmed) return;
+            const saved = await commitVaultChange(() => {
+                applyVaultPayload(payload);
+                groupFilter = 'all';
+            });
+            if (!saved) return;
+            renderVault();
+            showToast("備份已成功匯入", "success");
+        }
 
-                await withVaultLock(() => localStorage.setItem(VAULT_STORAGE_KEY, content));
-                localStorage.removeItem(BACKUP_STATE_KEY); // 備份紀錄屬於原本的保險庫
-                markBackupPending();
-                removeBiometricRecord(); // 主密碼不同，舊的生物辨識資料不再適用
-                showToast("備份已匯入，請輸入該備份的主密碼解鎖", "success");
-                setTimeout(() => location.reload(), 2000);
-            }
+        function isValidVaultPayload(payload) {
+            return !!payload && Array.isArray(payload.items) &&
+                payload.items.every(item => item && typeof item === 'object' && !Array.isArray(item)) &&
+                (payload.groups === undefined || (Array.isArray(payload.groups) && payload.groups.every(g => typeof g === 'string')));
+        }
+
+        // 詢問備份檔的主密碼，直到 verify(password) 回傳非 null 的結果；取消或上鎖時回傳 null
+        function promptBackupPassword(verify) {
+            return new Promise(resolve => {
+                const modal = document.getElementById('backup-password-modal');
+                const form = document.getElementById('backup-password-form');
+                const input = document.getElementById('backup-password-input');
+                const error = document.getElementById('backup-password-error');
+                const okBtn = document.getElementById('backup-password-ok-btn');
+                const cancelBtn = document.getElementById('backup-password-cancel-btn');
+                let finished = false;
+
+                const finish = (result) => {
+                    if (finished) return;
+                    finished = true;
+                    modal.classList.add('hidden');
+                    input.value = "";
+                    form.onsubmit = null;
+                    cancelBtn.onclick = null;
+                    resolve(result);
+                };
+                form.onsubmit = async (e) => {
+                    e.preventDefault();
+                    if (okBtn.disabled || !input.value) return;
+                    okBtn.disabled = true;
+                    okBtn.innerText = "驗證中...";
+                    error.classList.add('hidden');
+                    const result = await verify(input.value);
+                    okBtn.disabled = false;
+                    okBtn.innerText = "驗證";
+                    if (finished) return;
+                    if (result !== null) {
+                        finish(result);
+                    } else {
+                        error.classList.remove('hidden');
+                        input.select();
+                    }
+                };
+                cancelBtn.onclick = () => finish(null);
+
+                input.value = "";
+                error.classList.add('hidden');
+                modal.classList.remove('hidden');
+                input.focus();
+            });
         }
 
         // 通用確認視窗：回傳 Promise<boolean>，使用者按確認為 true、取消為 false
