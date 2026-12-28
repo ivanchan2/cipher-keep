@@ -1,6 +1,10 @@
 // 離線快取控制核心
-const CACHE_NAME = 'cipherkeep-offline-cache-v14';
-const ASSETS_TO_CACHE = [
+// 快取空間由整個網域共用（例如同一個 GitHub Pages 帳號下的其他專案），只能操作此前綴的快取
+const CACHE_PREFIX = 'cipherkeep-offline-cache-';
+const CACHE_NAME = `${CACHE_PREFIX}v15`;
+
+// 本地核心檔案：必須全部快取成功，否則放棄這次安裝，繼續使用舊版
+const CORE_ASSETS = [
   './',
   './index.html',
   './manifest.json',
@@ -10,7 +14,11 @@ const ASSETS_TO_CACHE = [
   './icons/apple-touch-icon.png',
   './icons/icon-maskable-512.png',
   './icons/favicon-32.png',
-  './icons/icon.svg',
+  './icons/icon.svg'
+];
+
+// 外部樣式與字型：只影響外觀，下載失敗不阻礙安裝
+const ASSETS_TO_CACHE = [
   'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css',
   // Font Awesome 圖示字型檔（CSS 內以相對路徑引用，需預先快取，否則離線時圖示會消失）
   'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/webfonts/fa-solid-900.woff2',
@@ -21,12 +29,16 @@ const ASSETS_TO_CACHE = [
 // 安裝階段：下載並預先快取核心資源
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      // 使用 Promise.allSettled 防禦：即使某個 CDN 在安裝當下斷線，其餘資源依然能成功快取，不阻礙 PWA 安裝
-      return Promise.allSettled(
+    caches.open(CACHE_NAME).then(async (cache) => {
+      // cache: 'reload' 略過瀏覽器的 HTTP 暫存，避免把舊版檔案存進新版快取
+      const freshRequest = (url) => new Request(url, { cache: 'reload' });
+
+      // 任一核心檔案失敗就會中止安裝，舊版 Service Worker 與舊快取維持不變
+      await cache.addAll(CORE_ASSETS.map(freshRequest));
+
+      await Promise.allSettled(
         ASSETS_TO_CACHE.map((url) => {
-          // cache: 'reload' 略過瀏覽器的 HTTP 暫存，避免把舊版檔案存進新版快取
-          return cache.add(new Request(url, { cache: 'reload' })).catch((err) => {
+          return cache.add(freshRequest(url)).catch((err) => {
             console.warn(`[PWA sw.js] 無法快取資源: ${url}`, err);
           });
         })
@@ -38,13 +50,13 @@ self.addEventListener('install', (event) => {
   );
 });
 
-// 激活階段：清理舊版本快取
+// 激活階段：清理 CipherKeep 自己的舊版本快取
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((cacheNames) => {
       return Promise.all(
         cacheNames.map((cache) => {
-          if (cache !== CACHE_NAME) {
+          if (cache.startsWith(CACHE_PREFIX) && cache !== CACHE_NAME) {
             console.log('[PWA sw.js] 清除過期快取庫:', cache);
             return caches.delete(cache);
           }
@@ -57,12 +69,17 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// 只查詢目前版本的快取，避免讀到同網域其他專案的內容
+function matchOwnCache(request) {
+  return caches.open(CACHE_NAME).then((cache) => cache.match(request));
+}
+
 // 攔截請求階段：完美支援離線存取
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   event.respondWith(
-    caches.match(event.request).then((cachedResponse) => {
+    matchOwnCache(event.request).then((cachedResponse) => {
       // 1. 如果快取庫裡有配對檔案，立即返回 (Offline First / 離線優先)
       if (cachedResponse) {
         return cachedResponse;
@@ -86,8 +103,9 @@ self.addEventListener('fetch', (event) => {
       }).catch(() => {
         // 3. 斷網時的終極兜底：若使用者在完全斷網下訪問其他變體路徑，直接返回快取的 index.html
         if (event.request.mode === 'navigate') {
-          return caches.match('./index.html').then((res) => res || caches.match('./'));
+          return matchOwnCache('./index.html').then((res) => res || Response.error());
         }
+        return Response.error();
       });
     })
   );
