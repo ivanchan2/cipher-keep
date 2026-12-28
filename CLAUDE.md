@@ -58,7 +58,7 @@ npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 ### 自動上鎖與剪貼簿
 - 閒置 `AUTO_LOCK_IDLE_MS`（5 分鐘），或離開頁面 `AUTO_LOCK_HIDDEN_MS`（1 分鐘）會自動 `lockVault()`。
 - `lockVault(message)` 會清除金鑰、記憶體資料，以及畫面上殘留的敏感內容（表單、列表、產生器、開啟中的視窗）。新增顯示敏感資料的元素時，要一併加入清除。
-- `copyToClipboard()` 複製後 30 秒會清空剪貼簿；若當下頁面不在前景，會在使用者回到頁面或下一次互動時再清除。
+- `copyToClipboard()` 複製後 60 秒（`CLIPBOARD_CLEAR_MS`）會清空剪貼簿；若當下頁面不在前景，會在使用者回到頁面或下一次互動時再清除。
 
 ### 生物辨識解鎖（WebAuthn PRF）
 - 啟用（`enableBiometric()`）：建立平台通行金鑰（`authenticatorAttachment: "platform"`、`userVerification: "required"`），取得 PRF 輸出 → HKDF-SHA256（info `cipherkeep-biometric-v1`）→ AES-GCM 金鑰，用它加密**主密碼**，存到 `localStorage[BIOMETRIC_STORAGE_KEY]`：`{ v: 1, credentialId, prfSalt, iv, ciphertext }`。

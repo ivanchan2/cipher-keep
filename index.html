@@ -1807,9 +1807,9 @@
         }
 
         // ==========================================
-        // 剪貼簿：複製後 30 秒自動清除
+        // 剪貼簿：複製後 60 秒自動清除
         // ==========================================
-        const CLIPBOARD_CLEAR_MS = 30 * 1000;
+        const CLIPBOARD_CLEAR_MS = 60 * 1000;
         let clipboardClearTimer = null;
         let clipboardState = null; // null：無需處理；'pending'：等待倒數；'due'：該清除了
 
@@ -1841,7 +1841,7 @@
                 showToast("複製失敗", "error");
                 return;
             }
-            showToast(`已複製${label}，30 秒後自動清除剪貼簿`, "success");
+            showToast(`已複製${label}，${CLIPBOARD_CLEAR_MS / 1000} 秒後自動清除剪貼簿`, "success");
             clipboardState = 'pending';
             clearTimeout(clipboardClearTimer);
             clipboardClearTimer = setTimeout(requestClipboardClear, CLIPBOARD_CLEAR_MS);
