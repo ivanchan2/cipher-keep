@@ -120,7 +120,8 @@ cipher-keep/
 ├── tailwind.config.js  # 重新產生 tailwind.css 用的設定
 ├── manifest.json       # PWA 安裝設定
 ├── sw.js               # 離線快取用的 Service Worker
-└── icons/              # App 與主畫面圖示
+├── icons/              # App 與主畫面圖示
+└── tests/              # 自動測試
 ```
 
 > 修改介面的 Tailwind class 後，需要重新產生 `tailwind.css`：
@@ -128,6 +129,16 @@ cipher-keep/
 > ```powershell
 > npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 > ```
+
+### 執行測試
+
+需要 Python 3 與 Chrome 或 Edge，不必安裝其他套件：
+
+```powershell
+python tests/run.py
+```
+
+推送到 `main` 或開 Pull Request 時，GitHub Actions 也會自動執行。
 
 ## ⚠️ 免責聲明
 

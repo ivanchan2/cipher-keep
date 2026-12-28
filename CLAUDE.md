@@ -15,9 +15,11 @@ CipherKeep（密碼守護者）是一個**純前端、零後端**的離線密碼
 | `tailwind.config.js` | 重新產生 `tailwind.css` 用的設定（色票、字型） |
 | `manifest.json` | PWA 安裝設定（名稱、主題色、圖示） |
 | `sw.js` | Service Worker，負責離線快取（Offline First） |
+| `tests/` | 自動測試：`run.py` 為執行入口，`suites/` 為各組瀏覽器測試 |
+| `.github/workflows/test.yml` | 推送到 `main` 或開 PR 時自動執行測試 |
 | `icons/` | PWA 與主畫面圖示：`icon.svg` 為設計母版，其餘 PNG 由它產生 |
 
-沒有建置步驟、沒有套件管理器、沒有測試框架。**頁面不載入任何第三方腳本**；外部資源只有樣式與字型：Font Awesome 6.4.0（cdnjs，含 SRI）、Google Fonts（Inter、Noto Sans TC）。
+沒有建置步驟、沒有套件管理器；測試只用 Python 標準函式庫與系統上的 Chrome / Edge，不安裝任何套件。**頁面不載入任何第三方腳本**；外部資源只有樣式與字型：Font Awesome 6.4.0（cdnjs，含 SRI）、Google Fonts（Inter、Noto Sans TC）。
 
 ## 本機執行
 
@@ -34,6 +36,19 @@ python -m http.server 8000
 ```
 
 測試時注意 Service Worker 採快取優先：改了檔案後若看到舊版，需遞增 `CACHE_NAME`，或在 DevTools 取消註冊 Service Worker。
+
+## 測試
+
+**修改 `index.html`、`sw.js` 或 `tailwind.css` 後，提交前必須執行並全部通過：**
+
+```powershell
+python tests/run.py
+```
+
+- 靜態檢查：快取清單的檔案都存在、被快取的檔案有變更時 `CACHE_NAME` 已遞增（與 `origin/main` 比較，可用 `--base` 指定）、`index.html` 用到的 class 都在 `tailwind.css` 中。
+- 瀏覽器測試（`basic`、`sync`、`backup`、`import`、`sw`）：可指定只跑其中幾組，例如 `python tests/run.py sync`。使用獨立的暫存設定檔，不會碰到真實資料。
+- 測試以 iframe 模擬多個分頁，並在 CSP 加上 `'unsafe-eval'` 以讀取 App 內部狀態；正式檔案不受影響。生物辨識沒有自動測試，需手動驗證。
+- 修改資料流程或加密格式時，要一併新增或更新 `tests/suites/` 的測試。
 
 ## 重新產生 tailwind.css
 
