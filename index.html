@@ -554,6 +554,8 @@
                 document.getElementById('lock-subtitle').innerText = "初次使用：内建「預設群組」分類，解鎖後可任意自訂";
             }
             updateBiometricUI();
+            // 進入鎖定畫面時直接聚焦主密碼欄位，可立即輸入
+            document.getElementById('master-password-input').focus();
         }
 
         // 訊息吐司
