@@ -789,6 +789,33 @@
             }
         }
 
+        // 鎖定畫面鍵盤操作：Enter 直接送出，Tab 只在密碼欄位與解鎖按鈕之間循環
+        // （生物辨識與顯示密碼按鈕刻意略過，仍可用滑鼠或觸控操作）
+        document.addEventListener('keydown', (e) => {
+            if (document.getElementById('screen-lock').classList.contains('hidden')) return;
+
+            const passwordInput = document.getElementById('master-password-input');
+            const confirmInput = document.getElementById('confirm-password-input');
+            const submitBtn = document.getElementById('btn-submit-master');
+            const isCreating = !document.getElementById('confirm-password-group').classList.contains('hidden');
+
+            if (e.key === 'Enter' && (e.target === passwordInput || e.target === confirmInput)) {
+                e.preventDefault();
+                if (e.repeat || e.isComposing) return;
+                // 首次建立時，還沒輸入確認密碼就先跳到確認欄位
+                if (isCreating && e.target === passwordInput && !confirmInput.value) confirmInput.focus();
+                else submitBtn.click(); // 處理中按鈕為 disabled，click() 不會重複送出
+            } else if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                e.preventDefault();
+                const stops = [passwordInput, isCreating ? confirmInput : null, submitBtn].filter(el => el && !el.disabled);
+                const current = stops.indexOf(document.activeElement);
+                const next = current === -1
+                    ? (e.shiftKey ? stops.length - 1 : 0)
+                    : (current + (e.shiftKey ? -1 : 1) + stops.length) % stops.length;
+                stops[next].focus();
+            }
+        });
+
         // 以主密碼解開現有保險庫並進入主畫面；成功回傳 true（主密碼輸入與生物辨識共用）
         async function unlockExistingVault(password) {
             let encryptedPayload = null;
