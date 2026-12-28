@@ -1,5 +1,5 @@
 // 離線快取控制核心
-const CACHE_NAME = 'cipherkeep-offline-cache-v11';
+const CACHE_NAME = 'cipherkeep-offline-cache-v12';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -25,7 +25,8 @@ self.addEventListener('install', (event) => {
       // 使用 Promise.allSettled 防禦：即使某個 CDN 在安裝當下斷線，其餘資源依然能成功快取，不阻礙 PWA 安裝
       return Promise.allSettled(
         ASSETS_TO_CACHE.map((url) => {
-          return cache.add(url).catch((err) => {
+          // cache: 'reload' 略過瀏覽器的 HTTP 暫存，避免把舊版檔案存進新版快取
+          return cache.add(new Request(url, { cache: 'reload' })).catch((err) => {
             console.warn(`[PWA sw.js] 無法快取資源: ${url}`, err);
           });
         })
