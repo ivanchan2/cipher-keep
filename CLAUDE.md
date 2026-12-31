@@ -46,7 +46,7 @@ python tests/run.py
 ```
 
 - 靜態檢查：快取清單的檔案都存在、被快取的檔案有變更時 `CACHE_NAME` 已遞增（與 `origin/main` 比較，可用 `--base` 指定）、`index.html` 用到的 class 都在 `tailwind.css` 中。
-- 瀏覽器測試（`basic`、`sync`、`backup`、`import`、`sw`）：可指定只跑其中幾組，例如 `python tests/run.py sync`。使用獨立的暫存設定檔，不會碰到真實資料。
+- 瀏覽器測試（`basic`、`reorder`、`sync`、`backup`、`import`、`sw`）：可指定只跑其中幾組，例如 `python tests/run.py sync`。使用獨立的暫存設定檔，不會碰到真實資料。
 - 測試以 iframe 模擬多個分頁，並在 CSP 加上 `'unsafe-eval'` 以讀取 App 內部狀態；正式檔案不受影響。生物辨識沒有自動測試，需手動驗證。
 - 修改資料流程或加密格式時，要一併新增或更新 `tests/suites/` 的測試。
 
@@ -97,7 +97,7 @@ npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 - 本機測試時請用模擬的 `navigator.credentials` 或 DevTools 虛擬驗證器，避免跳出真實的系統驗證視窗。
 
 ### 全域狀態
-`masterPassword`、`vaultKey`、`vaultSalt`、`vaultIterations`、`biometricAvailable`、`vaultItems`、`groups`（第一個元素 `預設群組` 為不可刪除的預設群組）、`activeTab`、`groupFilter`、`editingGroupName`、`editingSnapshot`、`lastVaultRaw`。用 `isVaultUnlocked()` 判斷是否已解鎖。
+`masterPassword`、`vaultKey`、`vaultSalt`、`vaultIterations`、`biometricAvailable`、`vaultItems`、`groups`（第一個元素 `預設群組` 為不可刪除的預設群組）、`activeTab`、`groupFilter`、`editingGroupName`、`editingSnapshot`、`lastVaultRaw`、`reorder`（進行中的長按拖曳）。用 `isVaultUnlocked()` 判斷是否已解鎖。
 
 ### 資料模型
 憑證項目：`{ id, group, title, username, password, notes }`。刪除群組時，其項目會遷移至 `groups[0]`。
@@ -106,6 +106,7 @@ npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 - 三個分頁：`vault`（保險庫）、`generator`（產生器）、`tools`（設定備份），以 `switchTab()` 切換。
 - 畫面以 `hidden` class 切換顯示；靜態按鈕使用 inline `onclick`。
 - 列表使用字串模板動態產生 DOM，**使用者資料只能以 `escapeHtml()` 放進文字內容；絕不可放進 inline `onclick` 等屬性**。動態元素一律用 `data-action` 標記，再以 `addEventListener` 綁定事件，以避免 XSS 與跳脫錯誤。
+- 長按拖曳排序：`vaultItems` 的陣列順序就是顯示順序，「全部」與各群組共用。按住卡片 `REORDER_PRESS_MS`（0.5 秒）後拖曳，放開時由 `dropReorder()` 只移動該項目，緊貼新鄰居。搜尋中不可排序；`renderVault()` 與 `lockVault()` 會取消進行中的拖曳。
 - 產生器參數（長度、四種字元類型）每次變更即以明文 `{ length, upper, lower, numbers, symbols }` 存入 `localStorage[GENERATOR_SETTINGS_KEY]`，啟動時由 `loadGeneratorSettings()` 還原；表單的「帶入隨機密碼」也沿用這組參數。不屬敏感資料，上鎖時不清除，清除保險庫時一併刪除。
 - 需要使用者確認的破壞性操作（刪除、覆蓋）使用 `await showConfirm(title, message, okText)`，回傳 `true` / `false`。
 

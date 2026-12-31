@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = ROOT / 'tests'
-SUITES = ['basic', 'sync', 'backup', 'import', 'sw']
+SUITES = ['basic', 'reorder', 'sync', 'backup', 'import', 'sw']
 TIMEOUT_SECONDS = 180
 
 # 已知尚未定義的色階（tailwind.config.js 沒有 brand-300 / brand-400），補上後請移除

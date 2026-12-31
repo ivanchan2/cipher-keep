@@ -70,6 +70,21 @@
             -webkit-tap-highlight-color: transparent;
             user-select: none;
         }
+
+        /* 長按是用來排序，避免 iOS 跳出選字或預覽選單 */
+        #vault-list {
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+        }
+
+        #vault-list > .reorder-dragging {
+            position: relative;
+            z-index: 10;
+            cursor: grabbing;
+            border-color: #8b5cf6;
+            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+            transition: none;
+        }
     </style>
 </head>
 
@@ -583,6 +598,7 @@
             loadGeneratorSettings();
             initApp();
             initDragToScroll();
+            initVaultReorder();
             detectBiometricSupport();
         };
 
@@ -1175,6 +1191,7 @@
                 document.getElementById('backup-password-cancel-btn').click();
             }
 
+            cancelReorder();
             masterPassword = null;
             vaultKey = null;
             vaultSalt = null;
@@ -1482,6 +1499,7 @@
         }
 
         function renderVault() {
+            cancelReorder(); // 列表即將重建（例如其他分頁有變更），進行中的拖曳作廢
             const listContainer = document.getElementById('vault-list');
             const searchKeyword = document.getElementById('search-input').value.toLowerCase();
             listContainer.innerHTML = '';
@@ -1558,8 +1576,200 @@
                     e.stopPropagation();
                     deleteCredential(item.id);
                 });
+                cardItemIds.set(card, item.id);
                 listContainer.appendChild(card);
             });
+        }
+
+        // ==========================================
+        // 長按拖曳排序：所有分頁共用 vaultItems 這一份順序
+        // ==========================================
+        const REORDER_PRESS_MS = 500;       // 按住多久後開始拖曳
+        const REORDER_MOVE_TOLERANCE = 10;  // 開始拖曳前移動超過此距離（px）視為捲動
+        const REORDER_EDGE = 56;            // 拖到可視範圍邊緣多近（px）時自動捲動
+        const cardItemIds = new WeakMap();  // 卡片元素 → 項目 id
+        let reorder = null;                 // 進行中的按壓或拖曳
+        let suppressCardClick = false;      // 長按後放開時，不要觸發編輯
+
+        function initVaultReorder() {
+            const list = document.getElementById('vault-list');
+
+            list.addEventListener('pointerdown', (e) => {
+                if (reorder) return;
+                suppressCardClick = false;
+                if (!e.isPrimary || e.button !== 0 || e.target.closest('button')) return;
+                const card = [...list.children].find(el => cardItemIds.has(el) && el.contains(e.target));
+                if (!card) return;
+                reorder = {
+                    pointerId: e.pointerId, card, active: false,
+                    startX: e.clientX, startY: e.clientY, clientY: e.clientY,
+                    timer: setTimeout(startReorder, REORDER_PRESS_MS)
+                };
+            });
+
+            document.addEventListener('pointermove', (e) => {
+                if (!reorder || e.pointerId !== reorder.pointerId) return;
+                if (e.pointerType === 'mouse' && e.buttons === 0) return cancelReorder(); // 在視窗外放開了按鍵
+                reorder.clientY = e.clientY;
+                if (!reorder.active && Math.hypot(e.clientX - reorder.startX, e.clientY - reorder.startY) > REORDER_MOVE_TOLERANCE) {
+                    cancelReorder();
+                }
+            });
+            document.addEventListener('pointerup', (e) => {
+                if (!reorder || e.pointerId !== reorder.pointerId) return;
+                reorder.clientY = e.clientY;
+                if (reorder.active) dropReorder();
+                else cancelReorder();
+            });
+            document.addEventListener('pointercancel', (e) => {
+                if (reorder && e.pointerId === reorder.pointerId) cancelReorder();
+            });
+            document.addEventListener('visibilitychange', () => {
+                if (document.visibilityState === 'hidden') cancelReorder();
+            });
+
+            // 拖曳中阻止瀏覽器捲動；必須事先以非 passive 註冊才有效
+            list.addEventListener('touchmove', (e) => {
+                if (reorder && reorder.active && e.cancelable) e.preventDefault();
+            }, { passive: false });
+            list.addEventListener('contextmenu', (e) => {
+                if (reorder || suppressCardClick) e.preventDefault();
+            });
+            list.addEventListener('click', (e) => {
+                if (!suppressCardClick) return;
+                suppressCardClick = false;
+                e.preventDefault();
+                e.stopPropagation();
+            }, true);
+        }
+
+        // 按住時間已到：讓卡片浮起並記錄所有卡片的原始位置
+        function startReorder() {
+            suppressCardClick = true;
+            if (document.getElementById('search-input').value) {
+                cancelReorder();
+                showToast("清除搜尋後才能調整順序");
+                return;
+            }
+
+            const list = document.getElementById('vault-list');
+            const origin = list.getBoundingClientRect().top - list.scrollTop;
+            const cards = [...list.children].filter(el => cardItemIds.has(el));
+            const slots = cards.map(el => {
+                const rect = el.getBoundingClientRect();
+                return { top: rect.top - origin, height: rect.height };
+            });
+            const from = cards.indexOf(reorder.card);
+            Object.assign(reorder, {
+                active: true, moved: false, cards, slots, from, to: from, group: groupFilter,
+                gap: slots.length > 1 ? slots[1].top - slots[0].top - slots[0].height : 0,
+                liftY: reorder.clientY,
+                grabOffset: reorder.clientY - origin - slots[from].top
+            });
+            reorder.card.classList.add('reorder-dragging');
+            if (navigator.vibrate) navigator.vibrate(20);
+            reorder.frame = requestAnimationFrame(reorderFrame);
+        }
+
+        function reorderFrame() {
+            if (!reorder || !reorder.active) return;
+            autoScrollReorder();
+            updateReorderPosition();
+            reorder.frame = requestAnimationFrame(reorderFrame);
+        }
+
+        // 卡片跟著手指移動，其他卡片讓出位置
+        function updateReorderPosition() {
+            const { cards, slots, from, gap, clientY, grabOffset } = reorder;
+            const list = document.getElementById('vault-list');
+            const last = slots[slots.length - 1];
+            const own = slots[from];
+            const pointerTop = clientY - list.getBoundingClientRect().top + list.scrollTop - grabOffset;
+            const top = Math.min(Math.max(pointerTop, slots[0].top), last.top + last.height - own.height);
+
+            let to = from;
+            cards.forEach((card, i) => {
+                if (i === from) return;
+                const center = slots[i].top + slots[i].height / 2;
+                let shift = 0;
+                if (i < from && top < center) { shift = own.height + gap; to--; }
+                if (i > from && top + own.height > center) { shift = -(own.height + gap); to++; }
+                card.style.transform = shift ? `translateY(${shift}px)` : '';
+            });
+            reorder.card.style.transform = `translateY(${top - own.top}px)`;
+            reorder.to = to;
+        }
+
+        // 拖到列表上下邊緣時自動捲動，越靠近邊緣越快
+        function autoScrollReorder() {
+            if (Math.abs(reorder.clientY - reorder.liftY) > REORDER_MOVE_TOLERANCE) reorder.moved = true;
+            if (!reorder.moved) return; // 剛在邊緣浮起、尚未拖動時不捲動
+
+            const list = document.getElementById('vault-list');
+            const rect = list.getBoundingClientRect();
+            const viewTop = document.querySelector('header').getBoundingClientRect().bottom;
+            const viewBottom = document.querySelector('nav').getBoundingClientRect().top;
+            const upper = Math.max(rect.top, viewTop) + REORDER_EDGE - reorder.clientY;
+            const lower = reorder.clientY - Math.min(rect.bottom, viewBottom) + REORDER_EDGE;
+            const depth = Math.max(upper, lower);
+            if (depth <= 0) return;
+
+            const step = Math.ceil(Math.min(depth / REORDER_EDGE, 1) * 12) * (upper > lower ? -1 : 1);
+            const before = list.scrollTop;
+            list.scrollTop += step;
+            // 列表已捲到底，但仍有部分被頂部列或導覽列遮住時，改為捲動頁面
+            if (list.scrollTop === before && (step < 0 ? rect.top < viewTop : rect.bottom > viewBottom)) {
+                window.scrollBy(0, step);
+            }
+        }
+
+        // 結束按壓或拖曳並讓卡片回到原位，不儲存
+        function cancelReorder() {
+            if (!reorder) return;
+            const { timer, frame, cards = [], card } = reorder;
+            reorder = null;
+            clearTimeout(timer);
+            cancelAnimationFrame(frame);
+            card.classList.remove('reorder-dragging');
+            cards.forEach(el => { el.style.transform = ''; });
+            releaseCardClick();
+        }
+
+        // 放開後緊接著的 click 要忽略，但不可影響之後的操作
+        function releaseCardClick() {
+            setTimeout(() => { if (!reorder) suppressCardClick = false; }, 300);
+        }
+
+        async function dropReorder() {
+            updateReorderPosition();
+            const { cards, card, from, to, group, frame } = reorder;
+            if (to === from) return cancelReorder();
+
+            // 先保留畫面上的新位置，等儲存完成再重新產生列表
+            reorder = null;
+            cancelAnimationFrame(frame);
+            releaseCardClick();
+
+            // 往上移時放在新位置下一項之前，往下移時放在上一項之後；其他項目的先後不變
+            const id = cardItemIds.get(card);
+            const anchorId = cardItemIds.get(cards[to]);
+            let outdated = false;
+            const saved = await commitVaultChange(() => {
+                const item = vaultItems.find(i => i.id === id);
+                const anchor = vaultItems.find(i => i.id === anchorId);
+                outdated = !item || !anchor || (group !== 'all' && (item.group !== group || anchor.group !== group));
+                if (outdated) return false;
+                const rest = vaultItems.filter(i => i !== item);
+                rest.splice(rest.indexOf(anchor) + (to > from ? 1 : 0), 0, item);
+                vaultItems = rest;
+            });
+            if (!isVaultUnlocked()) return;
+
+            const list = document.getElementById('vault-list');
+            const scrollTop = list.scrollTop;
+            renderVault();
+            list.scrollTop = scrollTop;
+            if (!saved && outdated) showToast("項目已在其他分頁變更，順序未調整", "error");
         }
 
         // ==========================================
