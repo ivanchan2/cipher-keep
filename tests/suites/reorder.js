@@ -1,6 +1,6 @@
 // 長按拖曳排序
 runSuite(async () => {
-    const PRESS_MS = 650;
+    const PRESS_MS = 450;
     const order = (app) => itemsOf(app).map(i => i.title).join();
     const cardOf = (app, title) => [...el(app, 'vault-list').children].find(card => card.querySelector('h4')?.textContent === title);
     const dragging = (app) => !!app.document.querySelector('.reorder-dragging');

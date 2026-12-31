@@ -106,7 +106,7 @@ npx tailwindcss@3 -c tailwind.config.js -o tailwind.css --minify
 - 三個分頁：`vault`（保險庫）、`generator`（產生器）、`tools`（設定備份），以 `switchTab()` 切換。
 - 畫面以 `hidden` class 切換顯示；靜態按鈕使用 inline `onclick`。
 - 列表使用字串模板動態產生 DOM，**使用者資料只能以 `escapeHtml()` 放進文字內容；絕不可放進 inline `onclick` 等屬性**。動態元素一律用 `data-action` 標記，再以 `addEventListener` 綁定事件，以避免 XSS 與跳脫錯誤。
-- 長按拖曳排序：`vaultItems` 的陣列順序就是顯示順序，「全部」與各群組共用。按住卡片 `REORDER_PRESS_MS`（0.5 秒）後拖曳，放開時由 `dropReorder()` 只移動該項目，緊貼新鄰居。搜尋中不可排序；`renderVault()` 與 `lockVault()` 會取消進行中的拖曳。
+- 長按拖曳排序：`vaultItems` 的陣列順序就是顯示順序，「全部」與各群組共用。按住卡片 `REORDER_PRESS_MS`（0.3 秒）後拖曳，放開時由 `dropReorder()` 只移動該項目，緊貼新鄰居。搜尋中不可排序；`renderVault()` 與 `lockVault()` 會取消進行中的拖曳。
 - 產生器參數（長度、四種字元類型）每次變更即以明文 `{ length, upper, lower, numbers, symbols }` 存入 `localStorage[GENERATOR_SETTINGS_KEY]`，啟動時由 `loadGeneratorSettings()` 還原；表單的「帶入隨機密碼」也沿用這組參數。不屬敏感資料，上鎖時不清除，清除保險庫時一併刪除。
 - 需要使用者確認的破壞性操作（刪除、覆蓋）使用 `await showConfirm(title, message, okText)`，回傳 `true` / `false`。
 
