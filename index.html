@@ -1554,8 +1554,13 @@
                         </div>
                     </div>
                     <div class="flex items-center space-x-1">
+                        ${item.username ? `
+                            <button type="button" data-action="copy-username" title="複製帳號" aria-label="複製帳號" class="ripple-btn p-3 text-slate-400 hover:text-slate-200 active:text-brand-400 rounded-full">
+                                <i class="fas fa-user"></i>
+                            </button>
+                        ` : ''}
                         ${item.password ? `
-                            <button type="button" data-action="copy" class="ripple-btn p-3 text-slate-400 hover:text-slate-200 active:text-brand-400 rounded-full">
+                            <button type="button" data-action="copy-password" title="複製密碼" aria-label="複製密碼" class="ripple-btn p-3 text-slate-400 hover:text-slate-200 active:text-brand-400 rounded-full">
                                 <i class="fas fa-copy"></i>
                             </button>
                         ` : ''}
@@ -1565,13 +1570,14 @@
                     </div>
                 `;
                 card.querySelector('[data-action="edit"]').addEventListener('click', () => editCredential(item.id));
-                const copyBtn = card.querySelector('[data-action="copy"]');
-                if (copyBtn) {
+                [['copy-username', item.username, '帳號'], ['copy-password', item.password, '密碼']].forEach(([action, text, label]) => {
+                    const copyBtn = card.querySelector(`[data-action="${action}"]`);
+                    if (!copyBtn) return; // 該欄位沒有內容時不顯示按鈕
                     copyBtn.addEventListener('click', (e) => {
                         e.stopPropagation();
-                        copyToClipboard(item.password, '密碼');
+                        copyToClipboard(text, label);
                     });
-                }
+                });
                 card.querySelector('[data-action="delete"]').addEventListener('click', (e) => {
                     e.stopPropagation();
                     deleteCredential(item.id);

@@ -18,6 +18,27 @@ runSuite(async () => {
     await addItem(app, 'second');
     check('每次儲存都換新的 IV', JSON.parse(rawVault()).iv !== before);
 
+    // 複製帳號與密碼
+    const copied = [];
+    app.navigator.clipboard.writeText = async (text) => { copied.push(text); };
+    app.openAddModal();
+    fill(app, 'account', 'pw-1');
+    el(app, 'item-username').value = 'user@example.com';
+    await save(app);
+    const cards = [...el(app, 'vault-list').children];
+    const button = (card, action) => card.querySelector(`[data-action="${action}"]`);
+    button(cards[2], 'copy-username').click();
+    await wait(50);
+    check('複製帳號', copied.join() === 'user@example.com' && el(app, 'toast-text').innerText.includes('已複製帳號'), copied);
+    button(cards[2], 'copy-password').click();
+    await wait(50);
+    check('複製密碼', copied.join() === 'user@example.com,pw-1' && el(app, 'toast-text').innerText.includes('已複製密碼'), copied);
+    check('複製時不會開啟編輯', !shown(app, 'credential-modal'));
+    check('沒有帳號時不顯示複製帳號', !button(cards[1], 'copy-username') && button(cards[1], 'copy-password'));
+    const deleting = app.deleteCredential(idOf(app, 'account'));
+    await answerConfirm(app, true);
+    await deleting;
+
     app.editCredential(idOf(app, 'second'));
     app.lockVault();
     check('上鎖後清除記憶體', itemsOf(app).length === 0 && app.eval('masterPassword === null && vaultKey === null && editingSnapshot === null'));
