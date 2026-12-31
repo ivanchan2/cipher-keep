@@ -1590,7 +1590,8 @@
         // ==========================================
         // 長按拖曳排序：所有分頁共用 vaultItems 這一份順序
         // ==========================================
-        const REORDER_PRESS_MS = 300;       // 按住多久後開始拖曳
+        const REORDER_PRESS_MS = 100;       // 按住多久後開始拖曳
+        const REORDER_TAP_MS = 300;         // 在此時間內放開且沒有移動，仍視為點擊（一般點擊常超過 0.1 秒）
         const REORDER_MOVE_TOLERANCE = 10;  // 開始拖曳前移動超過此距離（px）視為捲動
         const REORDER_EDGE = 56;            // 拖到可視範圍邊緣多近（px）時自動捲動
         const cardItemIds = new WeakMap();  // 卡片元素 → 項目 id
@@ -1606,10 +1607,13 @@
                 if (!e.isPrimary || e.button !== 0 || e.target.closest('button')) return;
                 const card = [...list.children].find(el => cardItemIds.has(el) && el.contains(e.target));
                 if (!card) return;
+                // 搜尋中只會顯示提示，等確定不是點擊才觸發
+                const searching = !!document.getElementById('search-input').value;
                 reorder = {
+                    pressedAt: performance.now(),
                     pointerId: e.pointerId, card, active: false,
                     startX: e.clientX, startY: e.clientY, clientY: e.clientY,
-                    timer: setTimeout(startReorder, REORDER_PRESS_MS)
+                    timer: setTimeout(startReorder, searching ? REORDER_TAP_MS : REORDER_PRESS_MS)
                 };
             });
 
@@ -1624,8 +1628,14 @@
             document.addEventListener('pointerup', (e) => {
                 if (!reorder || e.pointerId !== reorder.pointerId) return;
                 reorder.clientY = e.clientY;
-                if (reorder.active) dropReorder();
-                else cancelReorder();
+                const isTap = performance.now() - reorder.pressedAt < REORDER_TAP_MS
+                    && Math.abs(e.clientY - reorder.startY) <= REORDER_MOVE_TOLERANCE;
+                if (reorder.active && !isTap) {
+                    dropReorder();
+                } else {
+                    cancelReorder();
+                    suppressCardClick = false; // 讓接下來的 click 照常開啟編輯
+                }
             });
             document.addEventListener('pointercancel', (e) => {
                 if (reorder && e.pointerId === reorder.pointerId) cancelReorder();

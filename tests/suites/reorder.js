@@ -75,6 +75,22 @@ runSuite(async () => {
     check('點一下仍可編輯', shown(a, 'credential-modal'));
     a.closeCredentialModal();
 
+    // 稍慢的點擊：卡片已浮起，但很快放開且沒有移動
+    const slowTap = async (title) => {
+        const element = cardOf(a, title).querySelector('h4');
+        const point = middle(element);
+        pointer(a, element, 'pointerdown', point);
+        await wait(150);
+        const lifted = dragging(a);
+        pointer(a, element, 'pointerup', point);
+        element.click();
+        const opened = shown(a, 'credential-modal');
+        a.closeCredentialModal();
+        return { lifted, opened };
+    };
+    let tap = await slowTap('B1');
+    check('稍慢的點擊仍可編輯', tap.lifted && tap.opened && !dragging(a) && rawVault() === stored, tap);
+
     let target = cardOf(a, 'A1').querySelector('h4');
     let start = middle(target);
     pointer(a, target, 'pointerdown', start);
@@ -91,6 +107,8 @@ runSuite(async () => {
 
     el(a, 'search-input').value = 'A';
     a.renderVault();
+    tap = await slowTap('A1');
+    check('搜尋中點擊仍可編輯', tap.opened && !el(a, 'toast-text').innerText.includes('清除搜尋'), tap);
     press = await lift(a, 'A1');
     check('搜尋中不能排序並提示', !dragging(a) && el(a, 'toast-text').innerText.includes('清除搜尋'));
     pointer(a, press.target, 'pointerup', press.start);
